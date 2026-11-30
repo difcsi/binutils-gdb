@@ -886,6 +886,16 @@ struct dwarf2_frame_cache
   void *tailcall_cache;
 
   struct dwarf2_frame_fn_data *fn_data;
+
+  /* The values DW_CFA_val_expression rules have produced for this frame,
+     indexed by GDB register number, and which of them are known.  A rule
+     is a function of this frame's registers and of memory, which do not
+     change while the frame cache lives, and a rule that reads a register
+     costs a walk through every younger frame; without this, unwinding a
+     chain of frames that all have such rules is quadratic in its
+     length.  Allocated on first use.  */
+  CORE_ADDR *val_exp_value;
+  bool *val_exp_known;
 };
 
 static struct dwarf2_frame_cache *
@@ -1204,12 +1214,25 @@ dwarf2_frame_prev_register (const frame_info_ptr &this_frame, void **this_cache,
       return frame_unwind_got_constant (this_frame, regnum, addr);
 
     case DWARF2_FRAME_REG_SAVED_VAL_EXP:
-      addr = execute_stack_op (cache->reg[regnum].loc.exp.start,
-			       cache->reg[regnum].loc.exp.len,
-			       cache->addr_size,
-			       this_frame, cache->cfa, 1,
-			       cache->per_objfile);
-      return frame_unwind_got_constant (this_frame, regnum, addr);
+      if (cache->val_exp_known == nullptr)
+	{
+	  int num_regs = gdbarch_num_cooked_regs (gdbarch);
+
+	  cache->val_exp_value = FRAME_OBSTACK_CALLOC (num_regs, CORE_ADDR);
+	  cache->val_exp_known = FRAME_OBSTACK_CALLOC (num_regs, bool);
+	}
+      if (!cache->val_exp_known[regnum])
+	{
+	  cache->val_exp_value[regnum]
+	    = execute_stack_op (cache->reg[regnum].loc.exp.start,
+				cache->reg[regnum].loc.exp.len,
+				cache->addr_size,
+				this_frame, cache->cfa, 1,
+				cache->per_objfile);
+	  cache->val_exp_known[regnum] = true;
+	}
+      return frame_unwind_got_constant (this_frame, regnum,
+					cache->val_exp_value[regnum]);
 
     case DWARF2_FRAME_REG_UNSPECIFIED:
       /* GCC, in its infinite wisdom decided to not provide unwind
