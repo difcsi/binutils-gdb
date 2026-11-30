@@ -2439,6 +2439,8 @@ get_prev_frame_always_1 (const frame_info_ptr &this_frame)
      See the comment at frame_id_inner for details.  */
   if (get_frame_type (this_frame) == NORMAL_FRAME
       && this_frame->next->unwind->type () == NORMAL_FRAME
+      && !this_frame->unwind->stack_unordered ()
+      && !this_frame->next->unwind->stack_unordered ()
       && frame_id_inner (get_frame_arch (frame_info_ptr (this_frame->next)),
 			 get_frame_id (this_frame),
 			 get_frame_id (frame_info_ptr (this_frame->next))))
