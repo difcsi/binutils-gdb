@@ -21,7 +21,8 @@
 # * That a breakpoint in the audit library is hit while the program's
 #   dependencies are loaded;
 # * That "info sharedlibrary" lists both namespaces, with the default
-#   one first, before and after the program's libraries are loaded.
+#   one first, before and after the program's libraries are loaded,
+#   and also for libraries whose symbols are not read.
 
 require allow_dlmopen_tests
 
@@ -84,3 +85,22 @@ gdb_test "info sharedlibrary" \
 gdb_test "print \$_linker_namespace" " = 0" \
     "main is in namespace 0"
 
+# Libraries whose symbols are not read have no objfile; "info sharedlibrary"
+# still shows their namespace.
+with_test_prefix "auto-solib-add off" {
+    clean_restart $testfile
+    gdb_load_shlib $binfile_lib
+
+    gdb_test_no_output "set startup-with-shell off"
+    gdb_test_no_output "set environment LD_AUDIT=$binfile_mod" \
+	"set LD_AUDIT"
+    gdb_test_no_output "set auto-solib-add off"
+
+    if { ![runto_main] } {
+	return
+    }
+
+    gdb_test "info sharedlibrary" \
+	"\r\n$hex\\s+$hex\\s+1\\s+No\\s+\[^\r\n\]+${testfile}-mod\\.so\r\n.*" \
+	"audit library listed without its symbols"
+}

@@ -3683,12 +3683,9 @@ find_debug_base_for_solib (const solib *solib)
   if (solib == nullptr)
     return 0;
 
-  /* This is always called for solibs with an associated objfile.  */
-  gdb_assert (solib->objfile != nullptr);
-
-  svr4_info *info = get_svr4_info (solib->objfile->pspace ());
-  gdb_assert (info != nullptr);
-
+  /* SOLIB need not have an objfile: "info sharedlibrary" asks for the
+     namespace of every solib, including those whose symbols were not
+     read.  The answer comes from the link map entry alone.  */
   auto &lm_info = get_lm_info_svr4 (*solib);
 
   return lm_info.debug_base;
