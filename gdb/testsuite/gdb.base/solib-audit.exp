@@ -1,0 +1,106 @@
+# This testcase is part of GDB, the GNU debugger.
+#
+# Copyright 2026 Free Software Foundation, Inc.
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# Test debugging an LD_AUDIT library, which the dynamic linker loads into
+# a linker namespace of its own before the program's own namespace is
+# set up:
+# * That a breakpoint in the audit library is hit while the program's
+#   dependencies are loaded;
+# * That "info sharedlibrary" lists both namespaces, with the default
+#   one first, before and after the program's libraries are loaded,
+#   and also for libraries whose symbols are not read.
+
+require allow_dlmopen_tests
+
+standard_testfile -main.c -lib.c -mod.c
+
+set srcfile_lib $srcfile2
+set binfile_lib [standard_output_file ${testfile}-lib.so]
+set srcfile_mod $srcfile3
+set binfile_mod [standard_output_file ${testfile}-mod.so]
+
+if { [build_executable "build shlib" $binfile_lib $srcfile_lib \
+	  [list debug shlib]] == -1 } {
+    return
+}
+
+if { [build_executable "build audit library" $binfile_mod $srcfile_mod \
+	  [list debug shlib]] == -1 } {
+    return
+}
+
+if { [build_executable "failed to build" $testfile $srcfile \
+	  [list debug shlib=$binfile_lib]] == -1 } {
+    return
+}
+
+clean_restart $testfile
+gdb_load_shlib $binfile_lib
+
+gdb_test_no_output "set startup-with-shell off"
+gdb_test_no_output "set environment LD_AUDIT=$binfile_mod" \
+    "set LD_AUDIT"
+
+gdb_breakpoint "audit_saw_lib" {allow-pending}
+gdb_breakpoint "main"
+
+# The audit library runs before the program's namespace exists.
+gdb_run_cmd
+gdb_test "" "Breakpoint $decimal, audit_saw_lib .*" \
+    "stop in the audit library while the program starts"
+
+gdb_test "print \$_linker_namespace" " = 1" \
+    "audit library is in namespace 1"
+
+# The default namespace's dynamic linker is still listed, as namespace 0,
+# and the audit library's symbols are read.
+gdb_test "info sharedlibrary" \
+    [multi_line \
+	 "From\\s+To\\s+Linker NS\\s+Syms Read\\s+Shared Object Library" \
+	 "$hex\\s+$hex\\s+0\\s+Yes\\s+\[^\r\n\]+ld-linux\[^\r\n\]*" \
+	 "$hex\\s+$hex\\s+1\\s+Yes\\s+\[^\r\n\]+${testfile}-mod\\.so" \
+	 ".*"] \
+    "info sharedlibrary while the program starts"
+
+gdb_continue_to_breakpoint "main"
+
+gdb_test "info sharedlibrary" \
+    "\r\n$hex\\s+$hex\\s+0\\s+Yes\\s+\[^\r\n\]+${testfile}-lib\\.so\r\n.*" \
+    "the program's library is in namespace 0"
+
+gdb_test "print \$_linker_namespace" " = 0" \
+    "main is in namespace 0"
+
+# Libraries whose symbols are not read have no objfile; "info sharedlibrary"
+# still shows their namespace.
+with_test_prefix "auto-solib-add off" {
+    clean_restart $testfile
+    gdb_load_shlib $binfile_lib
+
+    gdb_test_no_output "set startup-with-shell off"
+    gdb_test_no_output "set environment LD_AUDIT=$binfile_mod" \
+	"set LD_AUDIT"
+    gdb_test_no_output "set auto-solib-add off"
+
+    if { ![runto_main] } {
+	return
+    }
+
+    gdb_test "info sharedlibrary" \
+	"\r\n$hex\\s+$hex\\s+1\\s+No\\s+\[^\r\n\]+${testfile}-mod\\.so\r\n.*" \
+	"audit library listed without its symbols"
+}

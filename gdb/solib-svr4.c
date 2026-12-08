@@ -822,6 +822,12 @@ svr4_solib_ops::default_debug_base (svr4_info *info, bool *changed) const
 	    li.debug_base = default_debug_base;
 	}
 
+      /* Likewise the default namespace's identifier, when another
+	 namespace was seen first (see svr4_solib_ops::handle_event).  */
+      for (CORE_ADDR &id : info->namespace_id)
+	if (id == info->default_debug_base)
+	  id = default_debug_base;
+
       info->default_debug_base = default_debug_base;
     }
 
@@ -1491,6 +1497,28 @@ svr4_solib_ops::current_sos_1 (svr4_info *info) const
   if (info->probes_table != nullptr)
     sos = this->collect_probes_sos (info);
 
+  /* The cache may only hold namespaces reported before the default one
+     existed (see svr4_solib_ops::handle_event).  Once the linker has set
+     DT_DEBUG, read everything; until then, the default namespace's
+     dynamic linker is the one default_sos knows.  Leaving it out would
+     take its probes with it.  */
+  if (!sos.empty () && !info->using_xfer
+      && (info->solib_lists.find (info->default_debug_base)
+	  == info->solib_lists.end ()))
+    {
+      if (info->default_debug_base != 0)
+	{
+	  this->current_sos_direct (info);
+	  sos = this->collect_probes_sos (info);
+	}
+      else
+	{
+	  owning_intrusive_list<solib> dflt = this->default_sos (info);
+	  dflt.splice (std::move (sos));
+	  sos = std::move (dflt);
+	}
+    }
+
   /* If we're not using the probes interface or if we didn't cache
      anything, read the sos to fill the cache, then collect them from the
      cache.  */
@@ -1762,8 +1790,11 @@ tls_maybe_fill_slot (solib &so)
   struct svr4_info *info = get_svr4_info (current_program_space);
   if (!info->glibc_tls_slots_inited)
     {
-      /* Cause svr4_current_sos() to be run if it hasn't been already.  */
-      if (info->main_lm_addr == 0)
+      /* Cause svr4_current_sos() to be run if it hasn't been already.
+	 Not before the default namespace exists, though: it would find
+	 nothing, and drop the namespaces reported early (see
+	 svr4_solib_ops::handle_event).  */
+      if (info->main_lm_addr == 0 && info->default_debug_base != 0)
 	{
 	  auto &ops
 	    = gdb::checked_static_cast<const svr4_solib_ops &> (so.ops ());
@@ -2165,6 +2196,9 @@ svr4_solib_ops::handle_event () const
   struct value *val = NULL;
   CORE_ADDR pc, debug_base, lm = 0;
   frame_info_ptr frame = get_current_frame ();
+  /* Set when the probe reports a namespace other than the default one
+     before the default namespace exists.  */
+  bool before_default_namespace = false;
 
   /* Do nothing if not using the probes interface.  */
   if (info->probes_table == NULL)
@@ -2240,8 +2274,12 @@ svr4_solib_ops::handle_event () const
 	/* It's possible for the reloc_complete probe to be triggered before
 	   the linker has set the DT_DEBUG pointer (for example, when the
 	   linker has finished relocating an LD_AUDIT library or its
-	   dependencies).  Since we can't yet handle libraries from other link
-	   namespaces, we don't lose anything by ignoring them here.  */
+	   dependencies).  Those libraries are in a namespace of their own,
+	   which an incremental update can read from the probe's arguments
+	   alone; a full reload starts from the default namespace, and has to
+	   wait for it.  Without the update, an audit library's symbols would
+	   only be read after the auditor has run for the program's own
+	   dependencies.  */
 	struct value *link_map_id_val;
 	try
 	  {
@@ -2253,7 +2291,16 @@ svr4_solib_ops::handle_event () const
 	  }
 	/* glibc and illumos' libc both define LM_ID_BASE as zero.  */
 	if (link_map_id_val != NULL && value_as_long (link_map_id_val) != 0)
-	  action = DO_NOTHING;
+	  {
+	    before_default_namespace = true;
+	    if (action != UPDATE_OR_RELOAD)
+	      action = DO_NOTHING;
+	    /* Keep the default namespace first in the numbering.  Until
+	       the linker sets DT_DEBUG it is known by zero, which
+	       svr4_solib_ops::default_debug_base replaces then.  */
+	    if (info->namespace_id.empty ())
+	      svr4_maybe_add_namespace (info, 0);
+	  }
 	else
 	  return;
       }
@@ -2274,7 +2321,7 @@ svr4_solib_ops::handle_event () const
 	  lm = value_as_address (val);
 
 	if (lm == 0)
-	  action = FULL_RELOAD;
+	  action = before_default_namespace ? DO_NOTHING : FULL_RELOAD;
       }
 
     /* Resume section map updates.  Closing the scope is
@@ -2284,7 +2331,7 @@ svr4_solib_ops::handle_event () const
   if (action == UPDATE_OR_RELOAD)
     {
       if (!this->update_incremental (info, debug_base, lm))
-	action = FULL_RELOAD;
+	action = before_default_namespace ? DO_NOTHING : FULL_RELOAD;
     }
 
   if (action == FULL_RELOAD)
@@ -3636,12 +3683,9 @@ find_debug_base_for_solib (const solib *solib)
   if (solib == nullptr)
     return 0;
 
-  /* This is always called for solibs with an associated objfile.  */
-  gdb_assert (solib->objfile != nullptr);
-
-  svr4_info *info = get_svr4_info (solib->objfile->pspace ());
-  gdb_assert (info != nullptr);
-
+  /* SOLIB need not have an objfile: "info sharedlibrary" asks for the
+     namespace of every solib, including those whose symbols were not
+     read.  The answer comes from the link map entry alone.  */
   auto &lm_info = get_lm_info_svr4 (*solib);
 
   return lm_info.debug_base;

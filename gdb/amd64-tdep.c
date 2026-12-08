@@ -218,9 +218,11 @@ static int amd64_dwarf_regmap[] =
   -1,
   -1,
 
-  /* Segment Base Address Registers.  */
-  -1,
-  -1,
+  /* Segment Base Address Registers: fs.base (58) and gs.base (59), then
+     two reserved numbers.  Frame information can reach thread-local
+     state through them.  */
+  AMD64_FSBASE_REGNUM,
+  AMD64_GSBASE_REGNUM,
   -1,
   -1,
 
@@ -270,6 +272,12 @@ amd64_dwarf_reg_to_regnum (struct gdbarch *gdbarch, int reg)
 
   if (reg >= 0 && reg < amd64_dwarf_regmap_len)
     regnum = amd64_dwarf_regmap[reg];
+
+  /* The segment base registers exist only when the target describes
+     them.  */
+  if ((regnum == AMD64_FSBASE_REGNUM || regnum == AMD64_GSBASE_REGNUM)
+      && tdep->fsbase_regnum < 0)
+    regnum = -1;
 
   if (ymm0_regnum >= 0 && i386_xmm_regnum_p (gdbarch, regnum))
     regnum += ymm0_regnum - I387_XMM0_REGNUM (tdep);
