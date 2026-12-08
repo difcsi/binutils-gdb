@@ -238,6 +238,16 @@ public:
 			      void **this_prologue_cache) const
   { return get_frame_arch (this_frame); }
 
+  /* True if the frames this unwinder handles are not laid out on the
+     machine stack, so that the stack address in their frame ID says
+     nothing about which of two frames is the older one (the frames of
+     an interpreted language, described by hand-written frame
+     information, say).  The "previous frame inner to this frame" sanity
+     check does not apply next to such a frame.  */
+
+  virtual bool stack_unordered () const
+  { return false; }
+
 private:
 
   /* Name of the unwinder.  Used to uniquely identify unwinders.  */

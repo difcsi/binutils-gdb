@@ -98,6 +98,11 @@ struct dwarf2_cie
   /* True if an 'S' augmentation existed.  */
   unsigned char signal_frame;
 
+  /* True if a 'V' augmentation existed: the frames this CIE describes
+     are virtual, not laid out on the machine stack, and their CFA is
+     only a name for them.  */
+  unsigned char virtual_frame;
+
   /* The version recorded in the CIE.  */
   unsigned char version;
 
@@ -1267,6 +1272,10 @@ dwarf2_frame_dealloc_cache (frame_info *self, void *this_cache)
     dwarf2_tailcall_frame_unwind.dealloc_cache (self, cache->tailcall_cache);
 }
 
+/* The unwinder for frames whose CIE has the 'V' augmentation; defined
+   below, the sniffer needs to tell it from the others.  */
+extern const struct frame_unwind &dwarf2_virtual_frame_unwind_ref;
+
 static int
 dwarf2_frame_sniffer (const struct frame_unwind *self,
 		      const frame_info_ptr &this_frame, void **this_cache)
@@ -1287,6 +1296,11 @@ dwarf2_frame_sniffer (const struct frame_unwind *self,
   /* On some targets, signal trampolines may have unwind information.
      We need to recognize them so that we set the frame type
      correctly.  */
+
+  if (fde->cie->virtual_frame)
+    return self == &dwarf2_virtual_frame_unwind_ref;
+  if (self == &dwarf2_virtual_frame_unwind_ref)
+    return 0;
 
   if (fde->cie->signal_frame
       || dwarf2_frame_signal_frame_p (get_frame_arch (this_frame),
@@ -1325,6 +1339,34 @@ static const struct frame_unwind_legacy dwarf2_signal_frame_unwind (
   NULL
 );
 
+/* Frames described by a CIE with the 'V' augmentation.  Unwound exactly
+   as any other DWARF frame; only their place on the stack means nothing.  */
+
+struct dwarf2_virtual_frame_unwind_type : public frame_unwind_legacy
+{
+  using frame_unwind_legacy::frame_unwind_legacy;
+
+  bool stack_unordered () const override
+  { return true; }
+};
+
+static const dwarf2_virtual_frame_unwind_type dwarf2_virtual_frame_unwind (
+  "dwarf2 virtual",
+  NORMAL_FRAME,
+  FRAME_UNWIND_DEBUGINFO,
+  dwarf2_frame_unwind_stop_reason,
+  dwarf2_frame_this_id,
+  dwarf2_frame_prev_register,
+  NULL,
+  dwarf2_frame_sniffer,
+
+  /* TAILCALL_CACHE can never be in such frame to need dealloc_cache.  */
+  NULL
+);
+
+const struct frame_unwind &dwarf2_virtual_frame_unwind_ref
+  = dwarf2_virtual_frame_unwind;
+
 /* Append the DWARF-2 frame unwinders to GDBARCH's list.  */
 
 void
@@ -1332,6 +1374,7 @@ dwarf2_append_unwinders (struct gdbarch *gdbarch)
 {
   frame_unwind_append_unwinder (gdbarch, &dwarf2_frame_unwind);
   frame_unwind_append_unwinder (gdbarch, &dwarf2_signal_frame_unwind);
+  frame_unwind_append_unwinder (gdbarch, &dwarf2_virtual_frame_unwind);
 }
 
 
@@ -1742,6 +1785,7 @@ decode_frame_entry_1 (struct gdbarch *gdbarch,
       /* We'll determine the final value later, but we need to
 	 initialize it conservatively.  */
       cie->signal_frame = 0;
+      cie->virtual_frame = 0;
 
       /* Check version number.  */
       cie_version = read_1_byte (unit->abfd, buf);
@@ -1872,6 +1916,16 @@ decode_frame_entry_1 (struct gdbarch *gdbarch,
 	  else if (*augmentation == 'S')
 	    {
 	      cie->signal_frame = 1;
+	      augmentation++;
+	    }
+
+	  /* "V" indicates virtual frames: ones that do not live on the
+	     machine stack (an interpreter's, described by hand-written
+	     frame information), so that their CFAs need not rise from
+	     callee to caller.  It has no augmentation data.  */
+	  else if (*augmentation == 'V')
+	    {
+	      cie->virtual_frame = 1;
 	      augmentation++;
 	    }
 
